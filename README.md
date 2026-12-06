@@ -122,6 +122,21 @@ The override URL for a file inside the dev server's Vite root must be the root-r
 
 For a single slice, `includeHostedImportMap` also accepts `localSlice: { name, port }` or `localSlice: { name, origin }` as a shortcut.
 
+## Upgrading to 0.8
+
+0.8 makes a Module Boundary host and its slices share one React.
+
+Breaking change: a host that uses `runtimeComposition()` or `externalizeRuntimeComposition()` and imports `createDynamicModuleBoundary` from `@rmc-toolkit/react` fails `vite build` and `vite dev` until it passes `ownedPackages: "share"` (see [Module Boundary hosts](#module-boundary-hosts-share-one-react-with-slices)). Such a host bundled its own React while its slices loaded the import map's copy, which breaks as soon as a slice uses a hook.
+
+After setting `"share"`, run the build and pin whatever it asks for. Every bare import of a manifest-owned package, from your own files and from `node_modules`, must have a pinned prefixed form; for example a dependency that imports `"react-dom"` needs `{ name: "react-dom", version }` in `externalDeps` even if you only pinned `react-dom/client`. The error names the importing file and the entry to add.
+
+Unaffected:
+- Independent Mount hosts. The default, `ownedPackages: "bundle"`, keeps bundling the host's own framework.
+- Hosts that render slices with `createInjectedModuleBoundary`.
+- Builds that use only `createExternalMatcher()` / `createRollupExternal()`, including every slice build.
+
+`@rmc-toolkit/core` adds `resolveOwnedImport`, `resolveOwnedImportWith` and `formatUnpinnedOwnedImport`, the resolver the plugin uses under `"share"`.
+
 ## Upgrading to 0.7
 
 0.7 makes composition mistakes fail the build instead of the page. Upgrade, run your build, and fix what each `[rmc]` error names: every message says exactly which entry to add or which import to change.
