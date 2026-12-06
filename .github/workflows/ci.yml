@@ -36,5 +36,8 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Build examples
+        run: npm run build --workspace examples/react-slice --workspace examples/vite-host
+
       - name: Test
         run: npm test

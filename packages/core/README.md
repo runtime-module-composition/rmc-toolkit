@@ -50,7 +50,8 @@ If you're building a React or Vue host, use [`@rmc-toolkit/react`](https://www.n
 - `defineManifest`, `validateManifest` — declare and lint the manifest that drives everything else.
 - `createImportMap`, `createImportMapBootstrapScript`, `resolveImportMapSpecifier` — generate the browser import map from a manifest.
 - `resolveRoute` — resolve a URL path to a slice's module specifier.
-- `createExternalMatcher`, `listExternalSpecifiers` — determine which specifiers a bundler should leave external (used by `@rmc-toolkit/vite`).
+- `createExternalMatcher`, `listExternalSpecifiers`, `listPinnedSpecifiers` — determine which specifiers a bundler should leave external (used by `@rmc-toolkit/vite`). Only pinned specifiers are external, and the matcher fails the build on imports that would bundle or mis-resolve an owned package.
+- `classifyBundledImport`, `classifyBundledImportWith`, `listOwnedExternalPackages` — the same bundled-import check, for other tooling.
 - `importModule`, `unwrapDefault` — the dynamic-import primitive slices/hosts load through.
 - `createRuntimeHost`, `createRuntimeHostObservable`, `notifyInternalNavigation` — the resolve/import/mount/unmount lifecycle, plain and as a subscribable observable.
 

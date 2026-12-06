@@ -6,6 +6,9 @@ const manifest = defineManifest({
   namespace: "@acme",
   assetsOrigin: "https://assets.example.com",
   externalDepsOrigin: "https://esm.sh",
+  // Only pinned packages are external. Importing "@esm.sh/react" without this
+  // entry fails the build instead of resolving to an unversioned CDN copy.
+  externalDeps: [{ name: "react", version: "19.2.7" }],
 });
 
 export default defineConfig({
