@@ -5,6 +5,8 @@ import {
   listExternalSpecifiers,
   listOwnedExternalPackages,
   listPinnedSpecifiers,
+  formatUnpinnedOwnedImport,
+  resolveOwnedImport,
 } from "./externals.js";
 import { defineManifest } from "./manifest.js";
 import type { RuntimeCompositionManifest } from "./types.js";
@@ -214,6 +216,89 @@ describe("classifyBundledImport", () => {
 
   test("does not treat an external: false entry as owned", () => {
     expect(classifyBundledImport(exactImportsOnlyManifest, "immer")).toBeUndefined();
+  });
+});
+
+describe("resolveOwnedImport", () => {
+  test.each(["./local", "/abs/path.js", "\0virtual:thing", "node:fs", "https://esm.sh/react"])(
+    "ignores non-package source %s",
+    (source) => {
+      expect(resolveOwnedImport(pinnedManifest, source)).toBeUndefined();
+    },
+  );
+
+  test("ignores pinned, prefixed, namespace and unowned sources", () => {
+    expect(resolveOwnedImport(pinnedManifest, "@esm.sh/react")).toBeUndefined();
+    expect(resolveOwnedImport(pinnedManifest, "@esm.sh/lodash-es")).toBeUndefined();
+    expect(resolveOwnedImport(pinnedManifest, "@acme/search/index.mjs")).toBeUndefined();
+    expect(resolveOwnedImport(pinnedManifest, "lodash")).toBeUndefined();
+    expect(resolveOwnedImport(exactImportsOnlyManifest, "react/jsx-runtime")).toBeUndefined();
+  });
+
+  test("routes a bare import of an owned package to its pinned specifier", () => {
+    expect(resolveOwnedImport(pinnedManifest, "react")).toEqual({
+      kind: "shared",
+      source: "react",
+      specifier: "@esm.sh/react",
+    });
+    expect(resolveOwnedImport(pinnedManifest, "@tanstack/react-query")).toEqual({
+      kind: "shared",
+      source: "@tanstack/react-query",
+      specifier: "@esm.sh/@tanstack/react-query",
+    });
+    expect(resolveOwnedImport(exactImportsOnlyManifest, "zustand/middleware")).toEqual({
+      kind: "shared",
+      source: "zustand/middleware",
+      specifier: "@esm.sh/zustand/middleware",
+    });
+  });
+
+  test("reports an owned subpath whose prefixed form is not pinned, with the entry to add", () => {
+    expect(resolveOwnedImport(pinnedManifest, "react-dom/client")).toEqual({
+      kind: "unpinned",
+      source: "react-dom/client",
+      specifier: "@esm.sh/react-dom/client",
+      entry: { name: "react-dom/client", version: "19.2.4" },
+    });
+    expect(resolveOwnedImport(pinnedManifest, "react/jsx-runtime")).toEqual({
+      kind: "unpinned",
+      source: "react/jsx-runtime",
+      specifier: "@esm.sh/react/jsx-runtime",
+      entry: { name: "react/jsx-runtime", version: "19.2.4" },
+    });
+  });
+
+  test("does not treat an external: false entry as owned", () => {
+    expect(resolveOwnedImport(exactImportsOnlyManifest, "immer")).toBeUndefined();
+  });
+
+  test("formats the unpinned error with the importer and the entry to add", () => {
+    const resolution = resolveOwnedImport(pinnedManifest, "react-dom/client");
+    if (resolution?.kind !== "unpinned") throw new Error("expected unpinned");
+    expect(formatUnpinnedOwnedImport(resolution, "/repo/node_modules/ui-kit/index.js")).toBe(
+      '[rmc] /repo/node_modules/ui-kit/index.js imports "react-dom/client", which belongs to a package the manifest shares, ' +
+        'but "@esm.sh/react-dom/client" isn\'t pinned, so it can\'t resolve through the import map. ' +
+        'Add { name: "react-dom/client", version: "19.2.4" } to externalDeps (or an exactImports key "@esm.sh/react-dom/client").',
+    );
+  });
+
+  test("formats the unpinned error without an entry when no version is known", () => {
+    const manifest = defineManifest({
+      namespace: "@acme",
+      assetsOrigin: "https://assets.example.com",
+      exactImports: { "@esm.sh/ui-kit": "https://cdn.example.com/ui-kit.js" },
+    });
+    const resolution = resolveOwnedImport(manifest, "ui-kit/button");
+    expect(resolution).toEqual({
+      kind: "unpinned",
+      source: "ui-kit/button",
+      specifier: "@esm.sh/ui-kit/button",
+      entry: undefined,
+    });
+    if (resolution?.kind !== "unpinned") throw new Error("expected unpinned");
+    expect(formatUnpinnedOwnedImport(resolution, "/repo/src/App.tsx")).toMatch(
+      /Pin it: add an externalDeps entry or an exactImports key "@esm\.sh\/ui-kit\/button"\.$/,
+    );
   });
 });
 

@@ -275,6 +275,7 @@ Implementation notes:
 - Set `externalize: false` only when intentionally bundling mapped dependencies.
 - Both plugins validate the manifest in `configResolved`: errors stop `vite build` and `vite dev`, and warnings are logged once.
 - The bundled-import check is off by default, so host code can import its own framework. Pass `bundledImports: "error"` to turn it on.
+- A Module Boundary host (one that renders slices with `createDynamicModuleBoundary`) must pass `ownedPackages: "share"`, so it and its slices use one React. See `externalizeRuntimeComposition` below.
 
 ### `includeRuntimeImportMap(options)`
 
@@ -323,6 +324,11 @@ Implementation notes:
 - Returns external IDs for manifest-owned imports.
 - Pair with an import map that is already present in the initial HTML.
 - With `bundledImports: "error"`, reports the same bundled-import errors as `createExternalMatcher()` in both `vite build` and `vite dev`, including JSX runtime imports the compiler adds. It's off by default here because a host may bundle its own React or Vue (an Independent Mount host does). Turn it on for a slice's dev server.
+- `ownedPackages` decides how bare imports of manifest-owned packages (`"react"`, `"react-dom/client"`, `"react/jsx-runtime"`) resolve, from the consumer's files and `node_modules` alike:
+  - `"bundle"` (default): resolved from `node_modules` and bundled. Right for an Independent Mount host, whose slices mount their own roots.
+  - `"share"`: rewritten to the pinned specifier (`"@esm.sh/react"`) and left external; in `vite dev`, resolved to its import-map URL. The host, its dependencies and its slices then share one instance. A bare import whose prefixed form isn't pinned fails the build with the importer and the `externalDeps` entry to add.
+- Under `"bundle"`, a host file that imports `createDynamicModuleBoundary` from `@rmc-toolkit/react` fails the build: that boundary renders slices inside the host's React tree, so it needs `"share"`. (Use `createInjectedModuleBoundary` if the host must bundle its own React.)
+- Owned packages never reach Vite's dependency optimizer under `"share"`, so `optimizeDeps.noDiscovery` (set by this plugin) doesn't leave them as unbundled CommonJS in dev.
 
 ### `createRollupExternal(manifest, options)`
 

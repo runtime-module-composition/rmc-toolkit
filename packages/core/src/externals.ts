@@ -202,6 +202,62 @@ export const classifyBundledImport = (
 ): BundledImportFinding | undefined =>
   classifyBundledImportWith(deriveClassifierData(manifest), source);
 
+export type OwnedImportResolution =
+  /** Route `source` to this pinned specifier and leave it external. */
+  | { kind: "shared"; source: string; specifier: string }
+  /** `source` belongs to an owned package, but `specifier` isn't pinned. */
+  | {
+      kind: "unpinned";
+      source: string;
+      specifier: string;
+      entry: { name: string; version: string } | undefined;
+    };
+
+/** For a bare import of a package the manifest owns ("react",
+ *  "react-dom/client", the compiler-injected "react/jsx-runtime"), the pinned
+ *  import-map specifier it must resolve to so the page holds one instance of
+ *  that package. Returns undefined for anything already pinned, the
+ *  namespace, prefixed or non-package sources, and packages the manifest
+ *  doesn't own. Pure over plain data, like classifyBundledImportWith. */
+export const resolveOwnedImportWith = (
+  data: BundledImportClassifierData,
+  source: string,
+): OwnedImportResolution | undefined => {
+  if (!isPackageLikeSource(source) || data.pinned.has(source)) {
+    return undefined;
+  }
+  if (source.startsWith(`${data.namespace}/`) || source.startsWith(data.prefix)) {
+    return undefined;
+  }
+  if (!data.owned.has(splitPackageSpecifier(source).basePackage)) {
+    return undefined;
+  }
+
+  const specifier = `${data.prefix}${source}`;
+  return data.pinned.has(specifier)
+    ? { kind: "shared", source, specifier }
+    : { kind: "unpinned", source, specifier, entry: pinEntryFor(data, source) };
+};
+
+export const resolveOwnedImport = (
+  manifest: RuntimeCompositionManifest,
+  source: string,
+): OwnedImportResolution | undefined =>
+  resolveOwnedImportWith(deriveClassifierData(manifest), source);
+
+export const formatUnpinnedOwnedImport = (
+  resolution: Extract<OwnedImportResolution, { kind: "unpinned" }>,
+  importer: string,
+): string => {
+  const what = resolution.entry
+    ? `Add { name: "${resolution.entry.name}", version: "${resolution.entry.version}" } to externalDeps (or an exactImports key "${resolution.specifier}")`
+    : `Pin it: add an externalDeps entry or an exactImports key "${resolution.specifier}"`;
+  return (
+    `[rmc] ${importer} imports "${resolution.source}", which belongs to a package the manifest shares, ` +
+    `but "${resolution.specifier}" isn't pinned, so it can't resolve through the import map. ${what}.`
+  );
+};
+
 const NO_NPM = "Don't install it from npm: that bundles a second copy.";
 
 export const formatBundledImportFinding = (

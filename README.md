@@ -75,6 +75,18 @@ Only pinned dependencies are external: `externalDeps` entries and `exactImports`
 
 The host plugins don't run this check by default, because a host may bundle its own framework (an Independent Mount host does). Unpinned `@esm.sh/` imports still don't resolve there. Pass `bundledImports: "error"` to `runtimeComposition()` or `externalizeRuntimeComposition()` to get the same errors in a dev server, such as a slice's.
 
+### Module Boundary hosts: share one React with slices
+
+A host that renders slices inside its own React tree (`createDynamicModuleBoundary`) must use the same React instance as its slices. Pass `ownedPackages: "share"`:
+
+```ts
+...runtimeComposition({ manifest, environment: "development", ownedPackages: "share" }),
+```
+
+Bare imports of packages the manifest owns (`"react"`, `"react-dom/client"`, the JSX runtime the compiler adds) then resolve to their pinned import-map specifiers and stay external. That covers your own files and every dependency in `node_modules`, such as a UI kit that imports `"react"`, so the page loads exactly one React. Keep importing `"react"` in host source: TypeScript and `@vitejs/plugin-react` need no extra setup. A bare import whose prefixed form isn't pinned (for example `"react-dom"` when only `react-dom/client` is pinned) fails the build, naming the importing file and the `externalDeps` entry to add.
+
+The default, `"bundle"`, bundles the host's own copy, which is right for an Independent Mount host. Under `"bundle"`, a host file that imports `createDynamicModuleBoundary` fails the build and asks for `"share"`.
+
 ### Serving modules from source on one origin
 
 `withLocalModules(manifest, overrides)` from `@rmc-toolkit/core` returns a derived manifest in which chosen module specifiers resolve to URLs you supply, typically source files served by a single local dev server, while everything else keeps resolving as before. Pass the derived manifest to both Vite plugins, with `environment: "preview"` so the hosted import map is built for that environment:
