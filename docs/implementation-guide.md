@@ -274,6 +274,7 @@ Implementation notes:
 - Set `includeImportMap: false` if your HTML already includes an import map before module scripts.
 - Set `externalize: false` only when intentionally bundling mapped dependencies.
 - Both plugins validate the manifest in `configResolved`: errors stop `vite build` and `vite dev`, and warnings are logged once.
+- The bundled-import check is off by default, so host code can import its own framework. Pass `bundledImports: "error"` to turn it on.
 
 ### `includeRuntimeImportMap(options)`
 
@@ -321,7 +322,7 @@ Implementation notes:
 - Prevents Vite from optimizing or rewriting mapped specifiers during local dev.
 - Returns external IDs for manifest-owned imports.
 - Pair with an import map that is already present in the initial HTML.
-- Reports the same bundled-import errors as `createExternalMatcher()` in both `vite build` and `vite dev`, including JSX runtime imports the compiler adds. Pass `bundledImports: "off"` to disable.
+- With `bundledImports: "error"`, reports the same bundled-import errors as `createExternalMatcher()` in both `vite build` and `vite dev`, including JSX runtime imports the compiler adds. It's off by default here because a host may bundle its own React or Vue (an Independent Mount host does). Turn it on for a slice's dev server.
 
 ### `createRollupExternal(manifest, options)`
 
