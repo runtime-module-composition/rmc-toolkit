@@ -67,6 +67,12 @@ export default defineConfig({
 
 The Vite adapter includes the generated import map in Vite's transformed HTML and externalizes manifest-owned specifiers so Vite does not rewrite or bundle imports that should be resolved by the browser. The import map must be present in the initial HTML before any dependent module scripts execute.
 
+Only pinned dependencies are external: `externalDeps` entries and `exactImports` keys. Mistakes fail the build rather than surfacing in the browser:
+
+- `import "react"` when the manifest owns `@esm.sh/react` → import `"@esm.sh/react"` instead.
+- `import "@esm.sh/react-dom/client"` when it isn't pinned → add `{ name: "react-dom/client", version: "19.2.7" }` to `externalDeps`.
+- JSX compiled to `react/jsx-runtime` when that isn't pinned → add `react/jsx-runtime` and `react/jsx-dev-runtime` as `exactImports` keys pinned to the same React version.
+
 ### Serving modules from source on one origin
 
 `withLocalModules(manifest, overrides)` from `@rmc-toolkit/core` returns a derived manifest in which chosen module specifiers resolve to URLs you supply, typically source files served by a single local dev server, while everything else keeps resolving as before. Pass the derived manifest to both Vite plugins, with `environment: "preview"` so the hosted import map is built for that environment:
@@ -101,6 +107,29 @@ The override URL for a file inside the dev server's Vite root must be the root-r
 ```
 
 For a single slice, `includeHostedImportMap` also accepts `localSlice: { name, port }` or `localSlice: { name, origin }` as a shortcut.
+
+## Upgrading to 0.7
+
+0.7 makes composition mistakes fail the build instead of the page. Upgrade, run your build, and fix what each `[rmc]` error names: every message says exactly which entry to add or which import to change.
+
+Breaking changes:
+
+1. **No `@esm.sh/` catch-all.** The import map no longer maps the external-deps prefix to `externalDepsOrigin`, and only pinned specifiers are external. An `@esm.sh/x` import that isn't an `externalDeps` entry or an `exactImports` key now fails the build instead of loading an unversioned CDN copy. Pin every third-party package and subpath you import.
+2. **`environments.*.externalDepsOrigin` is removed.** Set `externalDepsOrigin` once, at the top level.
+3. **`createExternalMatcher()` (and `createRollupExternal()`) validate the manifest** when created and throw on errors. Opt out with `{ validate: false }`. A non-empty `externalDeps` without `externalDepsOrigin` is a new error.
+4. **They also throw on bundled near-miss imports** from your own files: a bare import of an owned package (`"react"`), an unpinned `@esm.sh/` import, or an unpinned JSX runtime. Opt out with `{ bundledImports: "off" }`.
+5. **The Vite plugins validate the manifest** in `configResolved`, and `externalizeRuntimeComposition` reports the same bundled-import errors in build and dev (`bundledImports: "off"` to opt out).
+
+For JSX, pin the runtimes the compiler imports as bare keys:
+
+```ts
+exactImports: {
+  "react/jsx-runtime": "https://esm.sh/react@19.2.7/jsx-runtime",
+  "react/jsx-dev-runtime": "https://esm.sh/react@19.2.7/jsx-dev-runtime",
+},
+```
+
+Vite 7 (Rollup) and Vite 8 (Rolldown) are both supported.
 
 ## Status
 
@@ -144,7 +173,7 @@ const isExternal = createExternalMatcher(manifest);
 ## Examples
 
 - [`examples/vite-host`](examples/vite-host): a minimal Vite host shell using `runtimeComposition()`. `npm run build` inside this directory produces `dist/index.html` with the import map already present in `<head>`, proving import maps are generated before the browser receives the page rather than injected at runtime.
-- [`examples/react-slice`](examples/react-slice): a minimal slice built with Vite library mode using `createRollupExternal()`. It imports React via the `@esm.sh/react` convention specifier, so `npm run build` inside this directory produces a `dist/index.mjs` that never bundles React — the browser resolves it through the host's import map instead.
+- [`examples/react-slice`](examples/react-slice): a minimal slice built with Vite library mode using `createRollupExternal()`. It pins React in `externalDeps` and imports it via the `@esm.sh/react` specifier, so `npm run build` inside this directory produces a `dist/index.mjs` that never bundles React — the browser resolves it through the host's import map instead. Remove the pin and the build fails with an `[rmc]` error.
 
 These two examples are independent, separately-verified fixtures for two distinct architectural claims — they are not wired together into a working end-to-end demo. `react-slice` exports a plain React component for `DynamicModuleBoundary`, which is a different module contract than `vite-host`'s `importModule()`/`unwrapDefault()`/`mount()` DOM contract.
 

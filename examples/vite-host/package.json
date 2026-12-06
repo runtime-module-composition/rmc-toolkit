@@ -8,8 +8,8 @@
     "dev": "vite"
   },
   "dependencies": {
-    "@rmc-toolkit/core": "0.1.0",
-    "@rmc-toolkit/vite": "0.1.0"
+    "@rmc-toolkit/core": "*",
+    "@rmc-toolkit/vite": "*"
   },
   "devDependencies": {
     "vite": "^7.0.0"

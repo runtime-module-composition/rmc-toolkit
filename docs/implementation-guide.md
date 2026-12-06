@@ -36,6 +36,7 @@ export const manifest = defineManifest({
   namespace: "@acme",
   assetsOrigin: "https://assets.example.com",
   externalDepsOrigin: "https://esm.sh",
+  externalDeps: [{ name: "react", version: "19.2.7" }],
   environments: {
     development: {
       sliceOrigins: {
@@ -50,7 +51,8 @@ Implementation notes:
 
 - `namespace` is the bare module namespace owned by your composed application.
 - `assetsOrigin` is the production asset host for conventionally resolved slice modules.
-- `externalDepsOrigin` is the origin for external dependency specifiers. By default, it maps the `@esm.sh/` prefix to this origin.
+- `externalDepsOrigin` is the base URL for `externalDeps` entries: `{ name: "react", version: "19.2.7" }` becomes `"@esm.sh/react": "https://esm.sh/react@19.2.7"`. It is a single top-level value; it cannot be set per environment.
+- Only pinned third-party specifiers are external: `externalDeps` entries and `exactImports` keys. There is no catch-all for the `@esm.sh/` prefix, so importing an unpinned `@esm.sh/x` fails the build rather than loading an unversioned copy at runtime.
 - `entryFile` defaults to `index.mjs`, so `/search/routes` resolves to `@acme/search/index.mjs`.
 - `environments.development.sliceOrigins` lets local development map one slice prefix to a dev server.
 - `routeOverrides` and `sliceOverrides` are optional escape hatches for nonstandard cases.
@@ -77,8 +79,8 @@ Implementation notes:
 - Do not add the import map after app startup with DOM APIs such as `document.head.append()`.
 - In Vite projects, prefer `runtimeComposition()` or `includeRuntimeImportMap()` so the HTML is transformed before the browser receives it.
 - Production slice URLs resolve through the namespace prefix, such as `@acme/` to `https://assets.example.com/`.
-- External dependencies resolve through `externalDepsPrefix`, which defaults to `@esm.sh/`.
-- Environment origins override production origins for local development or preview deployments.
+- Each pinned external dependency gets its own exact entry under `externalDepsPrefix` (default `@esm.sh/`). The prefix itself is not mapped, so unpinned specifiers have no entry.
+- Environment `assetsOrigin` and `sliceOrigins` override production origins for local development or preview deployments.
 - `sliceOrigins` adds more specific import-map prefixes, such as `@acme/search/` to `http://localhost:5174/`.
 - Non-Vite build systems should generate the import-map script during their HTML build step.
 
@@ -106,7 +108,7 @@ Implementation notes:
 
 ### `listExternalSpecifiers(manifest)`
 
-Use `listExternalSpecifiers()` when you need a concrete list of import-map-owned specifiers.
+Use `listExternalSpecifiers()` when you need a concrete list of import-map-owned specifiers. `listPinnedSpecifiers()` returns just the pinned exact specifiers, and `listOwnedExternalPackages()` the third-party package names the manifest owns (`react` for `@esm.sh/react`).
 
 ```ts
 import { listExternalSpecifiers } from "@rmc-toolkit/core";
@@ -117,14 +119,14 @@ const externals = listExternalSpecifiers(manifest);
 Implementation notes:
 
 - The namespace prefix, such as `@acme/`, is external by default.
-- The external dependency prefix, such as `@esm.sh/`, is external when `externalDepsOrigin` is configured.
+- Each `externalDeps` entry is listed as its prefixed specifier, such as `@esm.sh/react`. The `@esm.sh/` prefix itself is not listed.
 - Explicit `exactImports` dependencies and `sliceOverrides` are also external by default when configured.
 - Set `external: false` on an explicit `exactImports` entry or `sliceOverrides` entry to exclude it from the list.
 - Build adapters use this indirectly through `createExternalMatcher()`.
 
-### `createExternalMatcher(manifest)`
+### `createExternalMatcher(manifest, options)`
 
-Use `createExternalMatcher()` to create a Rollup/Vite-compatible external predicate from the manifest.
+Use `createExternalMatcher()` to create a Rollup/Rolldown/Vite-compatible `external` function from the manifest.
 
 ```ts
 import { createExternalMatcher } from "@rmc-toolkit/core";
@@ -143,9 +145,20 @@ export default {
 Implementation notes:
 
 - Any specifier under the manifest namespace, such as `@acme/search/index.mjs`, is matched.
-- Any specifier under the external dependency prefix, such as `@esm.sh/react`, is matched when `externalDepsOrigin` is configured.
-- Explicit `exactImports` and `sliceOverrides` specifiers are also matched when configured.
+- Pinned specifiers are matched: `externalDeps` entries (`@esm.sh/react`), `exactImports` keys and `sliceOverrides` specifiers.
 - This keeps import-map-owned modules out of slice bundles.
+- It validates the manifest when created and throws on error-level diagnostics. Pass `{ validate: false }` if you validate elsewhere.
+- When the bundler passes an importer (Rollup and Rolldown do), it fails the build on imports from your own files that would bundle or mis-resolve an owned package:
+
+  | Import | Error tells you to |
+  |---|---|
+  | `"react"` when `@esm.sh/react` is pinned | import `"@esm.sh/react"` instead |
+  | `"@esm.sh/react-dom/client"` when it isn't pinned | add `{ name: "react-dom/client", version }` to `externalDeps` |
+  | `"react/jsx-runtime"`, added by the JSX compiler, when it isn't pinned | add `react/jsx-runtime` and `react/jsx-dev-runtime` as `exactImports` keys |
+
+  Every message also says not to install the package from npm, which would bundle a second copy. Imports from `node_modules` are not checked. Pass `{ bundledImports: "off" }` to disable the check.
+- The check uses the `@esm.sh/` prefix (or `externalDepsPrefix`) to know which packages are owned, whether or not `externalDepsOrigin` is set, so manifests that pin through `exactImports` alone are covered.
+- `classifyBundledImport(manifest, source)` exposes the same check for other tooling.
 
 ### `importModule(specifier, importer)`
 
@@ -200,9 +213,10 @@ Implementation notes:
 
 - Invalid `assetsOrigin` values are errors.
 - Invalid `externalDepsOrigin` values are errors.
+- A non-empty `externalDeps` with no `externalDepsOrigin` is an error (`external-deps-origin-missing`).
 - Namespace, external dependency prefix, route override, and slice override mismatches are warnings.
 - Slice override entries that do not look like ESM assets are warnings unless they are absolute URLs.
-- Keep this in CI once the manifest becomes a release contract.
+- `createExternalMatcher()` and the Vite plugins run this automatically and fail on errors, so every build validates. Calling it in a manifest unit test still gives faster feedback.
 
 ### URL Helpers
 
@@ -259,6 +273,7 @@ Implementation notes:
 - Set `environment: "development"` for local dev-server slice URLs.
 - Set `includeImportMap: false` if your HTML already includes an import map before module scripts.
 - Set `externalize: false` only when intentionally bundling mapped dependencies.
+- Both plugins validate the manifest in `configResolved`: errors stop `vite build` and `vite dev`, and warnings are logged once.
 
 ### `includeRuntimeImportMap(options)`
 
@@ -306,8 +321,9 @@ Implementation notes:
 - Prevents Vite from optimizing or rewriting mapped specifiers during local dev.
 - Returns external IDs for manifest-owned imports.
 - Pair with an import map that is already present in the initial HTML.
+- Reports the same bundled-import errors as `createExternalMatcher()` in both `vite build` and `vite dev`, including JSX runtime imports the compiler adds. Pass `bundledImports: "off"` to disable.
 
-### `createRollupExternal(manifest)`
+### `createRollupExternal(manifest, options)`
 
 Use `createRollupExternal()` in production library builds for slice modules.
 
@@ -334,6 +350,8 @@ Implementation notes:
 - Use this in slice builds so import-map-owned dependencies are not bundled.
 - The predicate is generated from the same manifest that creates the import map.
 - This is the main mechanism that prevents import-map/build-rule drift.
+- It is `createExternalMatcher()`, so it validates the manifest and fails the build on bundled or unpinned imports. It accepts the same `validate` and `bundledImports` options.
+- Works as `rollupOptions.external` on Vite 7 (Rollup) and as `rollupOptions.external` or `rolldownOptions.external` on Vite 8 (Rolldown).
 
 ## React Adapter Methods
 
@@ -382,7 +400,7 @@ Implementation notes:
 ## Recommended Implementation Order
 
 1. Define the manifest with `defineManifest()`.
-2. Validate it with `validateManifest()` in tests or CI.
+2. Validate it with `validateManifest()` in tests or CI. Builds also validate it automatically.
 3. Generate the browser import map with `createImportMap()` or Vite `runtimeComposition()`.
 4. Use `createRollupExternal()` in slice production builds.
 5. Resolve routes with `resolveRoute()` in the host shell.
