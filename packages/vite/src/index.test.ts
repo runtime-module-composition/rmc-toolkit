@@ -1,7 +1,9 @@
 import { defineManifest, withLocalModules } from "@rmc-toolkit/core";
+import type { Plugin } from "vite";
 import { describe, expect, test } from "vitest";
 import {
   buildLocalImportMapScript,
+  createRollupExternal,
   defineSliceBuild,
   externalizeRuntimeComposition,
   includeHostedImportMap,
@@ -470,5 +472,169 @@ describe("includeHostedImportMap", () => {
     expect(result.indexOf('src="/js/importmap.js?dev"')).toBeLessThan(
       result.indexOf("<title>"),
     );
+  });
+});
+
+type TestLogger = { warnOnce: (message: string) => void };
+type ConfigResolvedHook = (config: { command: string; logger: TestLogger }) => void;
+type ResolveIdHook = (
+  this: { error: (message: string) => never },
+  source: string,
+  importer?: string,
+) => unknown;
+
+const pinnedManifest = defineManifest({
+  namespace: "@acme",
+  assetsOrigin: "https://assets.example.com",
+  externalDepsOrigin: "https://esm.sh",
+  externalDeps: [{ name: "react", version: "19.2.4" }],
+});
+
+const invalidManifest = defineManifest({
+  namespace: "@acme",
+  assetsOrigin: "assets.example.com",
+});
+
+const SLICE_IMPORTER = "/repo/slice/src/Card.tsx";
+
+const runConfigResolved = (
+  plugin: Plugin,
+  command = "build",
+): { warnings: string[] } => {
+  const warnings: string[] = [];
+  if (typeof plugin.configResolved !== "function") {
+    throw new TypeError("Expected configResolved to be a function.");
+  }
+  (plugin.configResolved as unknown as ConfigResolvedHook)({
+    command,
+    logger: { warnOnce: (message) => warnings.push(message) },
+  });
+  return { warnings };
+};
+
+const callResolveId = (plugin: Plugin, source: string, importer?: string): unknown => {
+  if (typeof plugin.resolveId !== "function") {
+    throw new TypeError("Expected resolveId to be a function.");
+  }
+  const context = {
+    error: (message: string): never => {
+      throw new Error(message);
+    },
+  };
+  return (plugin.resolveId as unknown as ResolveIdHook).call(context, source, importer);
+};
+
+describe("manifest validation in plugins", () => {
+  test("creating a plugin with an invalid manifest does not throw; configResolved does", () => {
+    const plugin = externalizeRuntimeComposition({ manifest: invalidManifest });
+
+    expect(() => runConfigResolved(plugin)).toThrowError(/\[rmc\] assets-origin-url/);
+  });
+
+  test("includeRuntimeImportMap fails on manifest errors in configResolved", () => {
+    const plugin = includeRuntimeImportMap({ manifest: invalidManifest });
+
+    expect(() => runConfigResolved(plugin)).toThrowError(/assets-origin-url/);
+  });
+
+  test("includeHostedImportMap fails on manifest errors in configResolved", () => {
+    const [plugin] = includeHostedImportMap({ manifest: invalidManifest });
+    if (!plugin) {
+      throw new TypeError("Expected a plugin.");
+    }
+
+    expect(() => runConfigResolved(plugin, "serve")).toThrowError(/assets-origin-url/);
+  });
+
+  test("logs each manifest warning once when runtimeComposition runs two plugins", () => {
+    const seen = new Set<string>();
+    const logger = { warnOnce: (message: string) => seen.add(message) };
+    for (const plugin of runtimeComposition({ manifest: { ...pinnedManifest, namespace: "acme" } })) {
+      (plugin.configResolved as unknown as ConfigResolvedHook)({ command: "build", logger });
+    }
+
+    expect([...seen].filter((m) => m.includes("namespace-format"))).toHaveLength(1);
+  });
+
+  test("logs manifest warnings through Vite's logger instead of throwing", () => {
+    const plugin = includeRuntimeImportMap({
+      manifest: { ...pinnedManifest, namespace: "acme" },
+    });
+
+    const { warnings } = runConfigResolved(plugin);
+
+    expect(warnings).toContainEqual(expect.stringMatching(/\[rmc\] namespace-format/));
+  });
+});
+
+describe("externalizeRuntimeComposition bundled-import checks", () => {
+  test.each(["build", "serve"])("fails on a bare import of an owned package (%s)", (command) => {
+    const plugin = externalizeRuntimeComposition({ manifest: pinnedManifest });
+    runConfigResolved(plugin, command);
+
+    expect(() => callResolveId(plugin, "react", SLICE_IMPORTER)).toThrowError(
+      /Card\.tsx imports "react", which the manifest owns as "@esm\.sh\/react"/,
+    );
+  });
+
+  test("fails on an unpinned prefixed import", () => {
+    const plugin = externalizeRuntimeComposition({ manifest: pinnedManifest });
+    runConfigResolved(plugin);
+
+    expect(() => callResolveId(plugin, "@esm.sh/react-dom/client", SLICE_IMPORTER)).toThrowError(
+      /"@esm\.sh\/react-dom\/client", which isn't pinned/,
+    );
+  });
+
+  test("fails on a compiler-injected jsx runtime that isn't pinned", () => {
+    const plugin = externalizeRuntimeComposition({ manifest: pinnedManifest });
+    runConfigResolved(plugin);
+
+    expect(() => callResolveId(plugin, "react/jsx-runtime", SLICE_IMPORTER)).toThrowError(
+      /needs "react\/jsx-runtime" \(added by the JSX compiler\)/,
+    );
+  });
+
+  test("ignores imports from node_modules and imports without an importer", () => {
+    const plugin = externalizeRuntimeComposition({ manifest: pinnedManifest });
+    runConfigResolved(plugin);
+
+    expect(callResolveId(plugin, "react", "/repo/node_modules/lib/index.js")).toBeNull();
+    expect(callResolveId(plugin, "react")).toBeNull();
+  });
+
+  test("bundledImports: off disables the check", () => {
+    const plugin = externalizeRuntimeComposition({
+      manifest: pinnedManifest,
+      bundledImports: "off",
+    });
+    runConfigResolved(plugin);
+
+    expect(callResolveId(plugin, "react", SLICE_IMPORTER)).toBeNull();
+  });
+
+  test("still externalizes pinned specifiers", () => {
+    const plugin = externalizeRuntimeComposition({ manifest: pinnedManifest });
+    runConfigResolved(plugin);
+
+    expect(callResolveId(plugin, "@esm.sh/react", SLICE_IMPORTER)).toEqual({
+      id: "@esm.sh/react",
+      external: true,
+    });
+  });
+});
+
+describe("createRollupExternal", () => {
+  test("returns the core matcher, including bundled-import checks", () => {
+    const external = createRollupExternal(pinnedManifest);
+
+    expect(external("@esm.sh/react", SLICE_IMPORTER, false)).toBe(true);
+    expect(() => external("react", SLICE_IMPORTER, false)).toThrowError(/owns as "@esm\.sh\/react"/);
+  });
+
+  test("passes matcher options through", () => {
+    const external = createRollupExternal(pinnedManifest, { bundledImports: "off" });
+
+    expect(external("react", SLICE_IMPORTER, false)).toBe(false);
   });
 });
