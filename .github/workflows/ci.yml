@@ -9,6 +9,13 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 7 bundles with Rollup, 8 with Rolldown. The real-build integration
+        # tests in packages/vite exercise the matcher and plugin in each.
+        vite: ["7", "8"]
+    name: verify (vite ${{ matrix.vite }})
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -21,6 +28,10 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Use Vite ${{ matrix.vite }}
+        if: matrix.vite != '7'
+        run: npm install --no-save vite@${{ matrix.vite }}
 
       - name: Build
         run: npm run build

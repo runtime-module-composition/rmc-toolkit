@@ -1,13 +1,19 @@
 import {
+  classifyBundledImportWith,
   createExternalMatcher,
   createImportMap,
   createImportMapBootstrapScript,
+  deriveClassifierData,
+  formatBundledImportFinding,
+  formatManifestErrors,
   resolveImportMapSpecifier,
+  validateManifest,
+  type ExternalMatcherOptions,
   type ImportMap,
   type RuntimeCompositionManifest,
   type RuntimeEnvironment,
 } from "@rmc-toolkit/core";
-import type { Plugin } from "vite";
+import type { Plugin, ResolvedConfig } from "vite";
 import { jsImportMapScriptPlugin } from "vite-plugin-js-importmap-script";
 
 export type RuntimeCompositionViteOptions = {
@@ -15,17 +21,53 @@ export type RuntimeCompositionViteOptions = {
   environment?: RuntimeEnvironment;
   includeImportMap?: boolean;
   externalize?: boolean;
+  /** Fail on bundled near-miss imports (see classifyBundledImport in
+   *  @rmc-toolkit/core). Default "error". */
+  bundledImports?: "error" | "off";
 };
 
+/** A Rollup/Rolldown `external` function for a slice's production build:
+ *  the core matcher, which validates the manifest and fails the build on
+ *  bundled near-miss imports. */
 export const createRollupExternal = (
   manifest: RuntimeCompositionManifest,
-): ((source: string) => boolean) => createExternalMatcher(manifest);
+  options?: ExternalMatcherOptions,
+): ((source: string, importer?: string, isResolved?: boolean) => boolean) =>
+  createExternalMatcher(manifest, options);
+
+/** Fails the build on manifest errors and logs its warnings through Vite's
+ *  logger. Runs in every plugin's configResolved, so a manifest mistake
+ *  stops `vite build` and `vite dev` before any module is processed. */
+const validateManifestForVite = (
+  manifest: RuntimeCompositionManifest,
+  logger: Pick<ResolvedConfig["logger"], "warnOnce">,
+): void => {
+  const diagnostics = validateManifest(manifest);
+  const errors = formatManifestErrors(diagnostics);
+  if (errors) {
+    throw new Error(errors);
+  }
+  for (const diagnostic of diagnostics) {
+    // warnOnce: runtimeComposition() runs two of these plugins on one manifest.
+    logger.warnOnce(`[rmc] ${diagnostic.code}: ${diagnostic.message}`);
+  }
+};
+
+const isDependencyImporter = (importer: string): boolean =>
+  /[\\/]node_modules[\\/]/.test(importer);
 
 export const externalizeRuntimeComposition = ({
   manifest,
   environment,
+  bundledImports = "error",
 }: RuntimeCompositionViteOptions): Plugin => {
-  const isExternal = createExternalMatcher(manifest);
+  // Validation and classification happen in configResolved/resolveId below,
+  // with Vite's logger and error reporting, so the matcher does neither.
+  const isExternal = createExternalMatcher(manifest, {
+    validate: false,
+    bundledImports: "off",
+  });
+  const classifierData = deriveClassifierData(manifest);
   let devImportMap: ImportMap | null = null;
 
   return {
@@ -39,6 +81,8 @@ export const externalizeRuntimeComposition = ({
       };
     },
     configResolved(config) {
+      validateManifestForVite(manifest, config.logger);
+
       // Vite's production build (Rollup) already handles a bare specifier
       // marked `external: true` correctly — it preserves it untouched in
       // the output bundle for the browser's import map to resolve. Vite's
@@ -52,21 +96,27 @@ export const externalizeRuntimeComposition = ({
         });
       }
     },
-    resolveId(source) {
+    resolveId(source, importer) {
       if (!isExternal(source)) {
+        // resolveId runs for every import in both `vite build` and the dev
+        // server (which never consults Rollup's `external`), including
+        // imports the JSX compiler injects, so this is where plugin users
+        // get the same bundled-import errors as createRollupExternal users.
+        if (bundledImports !== "off" && importer && !isDependencyImporter(importer)) {
+          const finding = classifyBundledImportWith(classifierData, source);
+          if (finding) {
+            this.error(formatBundledImportFinding(finding, importer));
+          }
+        }
         return null;
       }
 
-      // `resolved` can be undefined here only if devImportMap is null (build
-      // mode — see configResolved above) or if resolveImportMapSpecifier
-      // can't resolve `source` against it. The latter isn't expected to be
-      // reachable for a well-formed manifest: every specifier isExternal()
-      // matches (namespace prefix, external-deps prefix, exactImports keys,
-      // sliceOverrides specifiers) has a corresponding entry unconditionally
-      // added by createImportMap, so the same prefixes/keys this matcher
-      // checks are exactly what the import map also contains. The `?? source`
-      // fallback exists as a safety net for that theoretical case, not
-      // because it's expected to fire.
+      // `resolved` is undefined in build mode (devImportMap is null, see
+      // configResolved above). In dev it always resolves for a valid
+      // manifest: isExternal() accepts only the namespace prefix and pinned
+      // specifiers, and createImportMap writes an entry for each of them
+      // (externalDeps entries need externalDepsOrigin, which validation
+      // requires). The `?? source` fallback is a safety net only.
       const resolved =
         devImportMap && resolveImportMapSpecifier(devImportMap, source);
 
@@ -83,6 +133,9 @@ export const includeRuntimeImportMap = ({
   environment = "development",
 }: RuntimeCompositionViteOptions): Plugin => ({
   name: "runtime-module-composition-include-import-map",
+  configResolved(config) {
+    validateManifestForVite(manifest, config.logger);
+  },
   transformIndexHtml(html) {
     const importMap = createImportMap(manifest, { environment });
     const script = `<script type="importmap" data-runtime-module-composition>${JSON.stringify(importMap)}</script>`;
@@ -199,6 +252,9 @@ export const includeHostedImportMap = ({
 }: IncludeHostedImportMapOptions): Plugin[] => [
   {
     name: "runtime-module-composition-hosted-import-map",
+    configResolved(config) {
+      validateManifestForVite(manifest, config.logger);
+    },
     configureServer(server) {
       server.middlewares.use(path, (req, res, next) => {
         // Connect (which Vite's dev server middlewares are built on) mounts
