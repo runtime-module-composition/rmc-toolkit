@@ -21,8 +21,13 @@ export type RuntimeCompositionViteOptions = {
   environment?: RuntimeEnvironment;
   includeImportMap?: boolean;
   externalize?: boolean;
-  /** Fail on bundled near-miss imports (see classifyBundledImport in
-   *  @rmc-toolkit/core). Default "error". */
+  /** Fail on bundled near-miss imports from the consumer's own files (see
+   *  classifyBundledImport in @rmc-toolkit/core). Default "off" for these
+   *  plugins: a host may legitimately bundle its own React or Vue (e.g. an
+   *  Independent Mount host), and a framework adapter it imports from
+   *  node_modules is never checked anyway. Slice builds get the check by
+   *  default through createRollupExternal / createExternalMatcher; set
+   *  "error" here to also get it in a slice's dev server. */
   bundledImports?: "error" | "off";
 };
 
@@ -59,7 +64,7 @@ const isDependencyImporter = (importer: string): boolean =>
 export const externalizeRuntimeComposition = ({
   manifest,
   environment,
-  bundledImports = "error",
+  bundledImports = "off",
 }: RuntimeCompositionViteOptions): Plugin => {
   // Validation and classification happen in configResolved/resolveId below,
   // with Vite's logger and error reporting, so the matcher does neither.
@@ -100,8 +105,9 @@ export const externalizeRuntimeComposition = ({
       if (!isExternal(source)) {
         // resolveId runs for every import in both `vite build` and the dev
         // server (which never consults Rollup's `external`), including
-        // imports the JSX compiler injects, so this is where plugin users
-        // get the same bundled-import errors as createRollupExternal users.
+        // imports the JSX compiler injects, so with bundledImports: "error"
+        // this is where plugin users get the same errors as
+        // createRollupExternal users.
         if (bundledImports !== "off" && importer && !isDependencyImporter(importer)) {
           const finding = classifyBundledImportWith(classifierData, source);
           if (finding) {

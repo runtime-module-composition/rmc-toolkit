@@ -67,11 +67,13 @@ export default defineConfig({
 
 The Vite adapter includes the generated import map in Vite's transformed HTML and externalizes manifest-owned specifiers so Vite does not rewrite or bundle imports that should be resolved by the browser. The import map must be present in the initial HTML before any dependent module scripts execute.
 
-Only pinned dependencies are external: `externalDeps` entries and `exactImports` keys. Mistakes fail the build rather than surfacing in the browser:
+Only pinned dependencies are external: `externalDeps` entries and `exactImports` keys. In a slice's production build (`createRollupExternal()`), mistakes fail the build rather than surfacing in the browser:
 
 - `import "react"` when the manifest owns `@esm.sh/react` → import `"@esm.sh/react"` instead.
 - `import "@esm.sh/react-dom/client"` when it isn't pinned → add `{ name: "react-dom/client", version: "19.2.7" }` to `externalDeps`.
 - JSX compiled to `react/jsx-runtime` when that isn't pinned → add `react/jsx-runtime` and `react/jsx-dev-runtime` as `exactImports` keys pinned to the same React version.
+
+The host plugins don't run this check by default, because a host may bundle its own framework (an Independent Mount host does). Unpinned `@esm.sh/` imports still don't resolve there. Pass `bundledImports: "error"` to `runtimeComposition()` or `externalizeRuntimeComposition()` to get the same errors in a dev server, such as a slice's.
 
 ### Serving modules from source on one origin
 
@@ -118,7 +120,7 @@ Breaking changes:
 2. **`environments.*.externalDepsOrigin` is removed.** Set `externalDepsOrigin` once, at the top level.
 3. **`createExternalMatcher()` (and `createRollupExternal()`) validate the manifest** when created and throw on errors. Opt out with `{ validate: false }`. A non-empty `externalDeps` without `externalDepsOrigin` is a new error.
 4. **They also throw on bundled near-miss imports** from your own files: a bare import of an owned package (`"react"`), an unpinned `@esm.sh/` import, or an unpinned JSX runtime. Opt out with `{ bundledImports: "off" }`.
-5. **The Vite plugins validate the manifest** in `configResolved`, and `externalizeRuntimeComposition` reports the same bundled-import errors in build and dev (`bundledImports: "off"` to opt out).
+5. **The Vite plugins validate the manifest** in `configResolved`. `externalizeRuntimeComposition` and `runtimeComposition()` can also report the bundled-import errors in build and dev, but only with `bundledImports: "error"`: hosts may bundle their own framework, so it's off by default there.
 
 For JSX, pin the runtimes the compiler imports as bare keys:
 

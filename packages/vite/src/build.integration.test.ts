@@ -34,7 +34,9 @@ const buildSlice = async (
   mode: Mode,
 ): Promise<string> => {
   const plugins: PluginOption[] =
-    mode === "externalizeRuntimeComposition" ? [externalizeRuntimeComposition({ manifest })] : [];
+    mode === "externalizeRuntimeComposition"
+      ? [externalizeRuntimeComposition({ manifest, bundledImports: "error" })]
+      : [];
   const config: InlineConfig = {
     configFile: false,
     logLevel: "silent",
@@ -88,3 +90,26 @@ describe.each<Mode>(["createRollupExternal", "externalizeRuntimeComposition"])(
     });
   },
 );
+
+describe(`real vite build (vite ${version}) of a host with externalizeRuntimeComposition defaults`, () => {
+  test("lets host code bundle its own copy of an owned package", async () => {
+    const result = await build({
+      configFile: false,
+      logLevel: "silent",
+      plugins: [externalizeRuntimeComposition({ manifest: baseManifest })],
+      define: { "process.env.NODE_ENV": JSON.stringify("production") },
+      build: {
+        write: false,
+        minify: false,
+        lib: { entry: fixture("bare.ts"), formats: ["es"], fileName: () => "index.mjs" },
+      },
+    });
+    const outputs = Array.isArray(result) ? result : [result];
+    const first = outputs[0];
+    if (!first || !("output" in first) || !first.output[0]) {
+      throw new TypeError("Expected a build output.");
+    }
+
+    expect(first.output[0].code).not.toMatch(/from "react"/);
+  });
+});

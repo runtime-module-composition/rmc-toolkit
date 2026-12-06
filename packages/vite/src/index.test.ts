@@ -567,9 +567,9 @@ describe("manifest validation in plugins", () => {
   });
 });
 
-describe("externalizeRuntimeComposition bundled-import checks", () => {
+describe("externalizeRuntimeComposition bundled-import checks (opt-in)", () => {
   test.each(["build", "serve"])("fails on a bare import of an owned package (%s)", (command) => {
-    const plugin = externalizeRuntimeComposition({ manifest: pinnedManifest });
+    const plugin = externalizeRuntimeComposition({ manifest: pinnedManifest, bundledImports: "error" });
     runConfigResolved(plugin, command);
 
     expect(() => callResolveId(plugin, "react", SLICE_IMPORTER)).toThrowError(
@@ -578,7 +578,7 @@ describe("externalizeRuntimeComposition bundled-import checks", () => {
   });
 
   test("fails on an unpinned prefixed import", () => {
-    const plugin = externalizeRuntimeComposition({ manifest: pinnedManifest });
+    const plugin = externalizeRuntimeComposition({ manifest: pinnedManifest, bundledImports: "error" });
     runConfigResolved(plugin);
 
     expect(() => callResolveId(plugin, "@esm.sh/react-dom/client", SLICE_IMPORTER)).toThrowError(
@@ -587,7 +587,7 @@ describe("externalizeRuntimeComposition bundled-import checks", () => {
   });
 
   test("fails on a compiler-injected jsx runtime that isn't pinned", () => {
-    const plugin = externalizeRuntimeComposition({ manifest: pinnedManifest });
+    const plugin = externalizeRuntimeComposition({ manifest: pinnedManifest, bundledImports: "error" });
     runConfigResolved(plugin);
 
     expect(() => callResolveId(plugin, "react/jsx-runtime", SLICE_IMPORTER)).toThrowError(
@@ -596,25 +596,43 @@ describe("externalizeRuntimeComposition bundled-import checks", () => {
   });
 
   test("ignores imports from node_modules and imports without an importer", () => {
-    const plugin = externalizeRuntimeComposition({ manifest: pinnedManifest });
+    const plugin = externalizeRuntimeComposition({ manifest: pinnedManifest, bundledImports: "error" });
     runConfigResolved(plugin);
 
     expect(callResolveId(plugin, "react", "/repo/node_modules/lib/index.js")).toBeNull();
     expect(callResolveId(plugin, "react")).toBeNull();
   });
 
-  test("bundledImports: off disables the check", () => {
-    const plugin = externalizeRuntimeComposition({
-      manifest: pinnedManifest,
-      bundledImports: "off",
-    });
-    runConfigResolved(plugin);
+  test.each(["build", "serve"])(
+    "is off by default, so host code may import its own framework (%s)",
+    (command) => {
+      const plugin = externalizeRuntimeComposition({ manifest: pinnedManifest });
+      runConfigResolved(plugin, command);
 
-    expect(callResolveId(plugin, "react", SLICE_IMPORTER)).toBeNull();
+      expect(callResolveId(plugin, "react", "/repo/host/src/main.tsx")).toBeNull();
+      expect(callResolveId(plugin, "react/jsx-runtime", "/repo/host/src/main.tsx")).toBeNull();
+    },
+  );
+
+  test("runtimeComposition() leaves the check off by default and passes the option through", () => {
+    const [defaulted] = runtimeComposition({ manifest: pinnedManifest, includeImportMap: false });
+    const [optedIn] = runtimeComposition({
+      manifest: pinnedManifest,
+      includeImportMap: false,
+      bundledImports: "error",
+    });
+    if (!defaulted || !optedIn) {
+      throw new TypeError("Expected the externalize plugin.");
+    }
+    runConfigResolved(defaulted);
+    runConfigResolved(optedIn);
+
+    expect(callResolveId(defaulted, "react", "/repo/host/src/main.tsx")).toBeNull();
+    expect(() => callResolveId(optedIn, "react", SLICE_IMPORTER)).toThrowError(/owns as "@esm\.sh\/react"/);
   });
 
   test("still externalizes pinned specifiers", () => {
-    const plugin = externalizeRuntimeComposition({ manifest: pinnedManifest });
+    const plugin = externalizeRuntimeComposition({ manifest: pinnedManifest, bundledImports: "error" });
     runConfigResolved(plugin);
 
     expect(callResolveId(plugin, "@esm.sh/react", SLICE_IMPORTER)).toEqual({
