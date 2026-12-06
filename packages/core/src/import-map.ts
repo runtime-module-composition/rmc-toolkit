@@ -53,13 +53,6 @@ const resolveAssetsOrigin = (
   environment: RuntimeEnvironment,
 ): string => manifest.environments?.[environment]?.assetsOrigin ?? manifest.assetsOrigin;
 
-const resolveExternalDepsOrigin = (
-  manifest: RuntimeCompositionManifest,
-  environment: RuntimeEnvironment,
-): string | undefined =>
-  manifest.environments?.[environment]?.externalDepsOrigin ??
-  manifest.externalDepsOrigin;
-
 type VersionIndexEntry = { version: string; entryName: string };
 
 /**
@@ -131,12 +124,14 @@ export const createImportMap = (
   const namespacePrefix = ensurePrefix(manifest.namespace);
   imports[namespacePrefix] = ensurePrefix(resolveAssetsOrigin(manifest, environment));
 
-  const externalDepsOrigin = resolveExternalDepsOrigin(manifest, environment);
+  const externalDepsOrigin = manifest.externalDepsOrigin;
   const externalDepsPrefix = ensurePrefix(manifest.externalDepsPrefix ?? "@esm.sh/");
 
+  // Only pinned specifiers are mapped: there is deliberately no catch-all
+  // entry for the external-deps prefix, so an unpinned "@esm.sh/x" can never
+  // resolve to an unversioned CDN copy at runtime. The build matcher rejects
+  // it instead (see createExternalMatcher).
   if (externalDepsOrigin) {
-    imports[externalDepsPrefix] = ensurePrefix(externalDepsOrigin);
-
     const externalDeps = manifest.externalDeps ?? [];
     const versionIndex = buildVersionIndex(externalDeps);
 
@@ -183,7 +178,7 @@ export const createImportMapBootstrapScript = (
 ): string => {
   const environment = options.environment ?? "production";
   const { imports } = createImportMap(manifest, { environment });
-  const externalDepsOrigin = resolveExternalDepsOrigin(manifest, environment) ?? "";
+  const externalDepsOrigin = manifest.externalDepsOrigin ?? "";
 
   return `(function () {
   var importMap = ${JSON.stringify({ imports })};

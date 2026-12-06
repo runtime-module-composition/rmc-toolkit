@@ -49,11 +49,10 @@ describe("runtime composition core", () => {
     });
   });
 
-  test("creates an import map from namespace and external dependency origins", () => {
+  test("creates an import map with no catch-all entry for the external-deps prefix", () => {
     expect(createImportMap(manifest)).toEqual({
       imports: {
         "@acme/": "https://assets.example.com/",
-        "@esm.sh/": "https://esm.sh/",
       },
     });
   });
@@ -66,7 +65,6 @@ describe("runtime composition core", () => {
           environments: {
             development: {
               assetsOrigin: "http://localhost:5173/assets",
-              externalDepsOrigin: "https://esm.sh",
               sliceOrigins: {
                 search: "http://localhost:5174",
               },
@@ -78,7 +76,6 @@ describe("runtime composition core", () => {
     ).toEqual({
       imports: {
         "@acme/": "http://localhost:5173/assets/",
-        "@esm.sh/": "https://esm.sh/",
         "@acme/search/": "http://localhost:5174/",
       },
     });
@@ -95,7 +92,6 @@ describe("runtime composition core", () => {
     ).toEqual({
       imports: {
         "@acme/": "https://assets.example.com/",
-        "@esm.sh/": "https://esm.sh/",
         react: "https://esm.sh/react@19.2.4",
       },
     });
@@ -114,7 +110,6 @@ describe("runtime composition core", () => {
     ).toEqual({
       imports: {
         "@acme/": "https://assets.example.com/",
-        "@esm.sh/": "https://esm.sh/",
         "@esm.sh/react": "https://esm.sh/react@19.2.4",
         "@esm.sh/zustand": "https://esm.sh/zustand@4.5.0?deps=react@19.2.4",
       },
@@ -134,7 +129,6 @@ describe("runtime composition core", () => {
     ).toEqual({
       imports: {
         "@acme/": "https://assets.example.com/",
-        "@esm.sh/": "https://esm.sh/",
         "@esm.sh/react": "https://esm.sh/react@19.2.4",
         "@esm.sh/date-fns": "https://esm.sh/date-fns@3.6.0",
       },
@@ -159,7 +153,6 @@ describe("runtime composition core", () => {
     ).toEqual({
       imports: {
         "@acme/": "https://assets.example.com/",
-        "@esm.sh/": "https://esm.sh/",
         "@esm.sh/react": "https://esm.sh/react@19.2.4",
         "@esm.sh/react-dom": "https://esm.sh/react-dom@19.2.4",
         "@esm.sh/@radix-ui/themes":
@@ -168,7 +161,7 @@ describe("runtime composition core", () => {
     });
   });
 
-  test("devDeps appends ?dev to exact external entries but not the catch-all prefix", () => {
+  test("devDeps appends ?dev to pinned external entries", () => {
     expect(
       createImportMap(
         {
@@ -184,7 +177,6 @@ describe("runtime composition core", () => {
     ).toEqual({
       imports: {
         "@acme/": "https://assets.example.com/",
-        "@esm.sh/": "https://esm.sh/",
         "@esm.sh/react": "https://esm.sh/react@19.2.4?dev",
         "@esm.sh/zustand": "https://esm.sh/zustand@4.5.0?deps=react@19.2.4&dev",
       },
@@ -200,7 +192,6 @@ describe("runtime composition core", () => {
     ).toEqual({
       imports: {
         "@acme/": "https://assets.example.com/",
-        "@esm.sh/": "https://esm.sh/",
         "@esm.sh/zustand": "https://esm.sh/zustand@4.5.0",
       },
     });
@@ -215,7 +206,6 @@ describe("runtime composition core", () => {
     ).toEqual({
       imports: {
         "@acme/": "https://assets.example.com/",
-        "@esm.sh/": "https://esm.sh/",
         "@esm.sh/react": "https://esm.sh/react@19.2.4",
       },
     });
@@ -230,7 +220,6 @@ describe("runtime composition core", () => {
     ).toEqual({
       imports: {
         "@acme/": "https://assets.example.com/",
-        "@esm.sh/": "https://esm.sh/",
         "@esm.sh/react-dom/client": "https://esm.sh/react-dom@19.2.4/client",
       },
     });
@@ -252,7 +241,6 @@ describe("runtime composition core", () => {
     ).toEqual({
       imports: {
         "@acme/": "https://assets.example.com/",
-        "@esm.sh/": "https://esm.sh/",
         "@esm.sh/react": "https://esm.sh/react@19.2.4",
         // "svelte" has no externalDeps entry, so it's silently dropped from
         // the query instead of throwing — only "react" resolves.
@@ -280,7 +268,6 @@ describe("runtime composition core", () => {
     ).toEqual({
       imports: {
         "@acme/": "https://assets.example.com/",
-        "@esm.sh/": "https://esm.sh/",
         // Each entry's own URL always uses its own declared version — the
         // conflict (19.2.4 vs 19.2.5) stays visible here, it's never
         // silently normalized to one value.
@@ -388,9 +375,13 @@ describe("runtime composition core", () => {
   });
 
   test("creates an external matcher from the manifest", () => {
-    const isExternal = createExternalMatcher(manifest);
+    const isExternal = createExternalMatcher({
+      ...manifest,
+      externalDeps: [{ name: "react", version: "19.2.4" }],
+    });
 
     expect(isExternal("@esm.sh/react")).toBe(true);
+    expect(isExternal("@esm.sh/lodash-es")).toBe(false);
     expect(isExternal("@acme/search/index.mjs")).toBe(true);
     expect(isExternal("@acme/anything")).toBe(true);
     expect(isExternal("lodash")).toBe(false);
@@ -414,6 +405,28 @@ describe("runtime composition core", () => {
     expect(isExternal("react")).toBe(true);
     expect(isExternal("@vendor/legacy")).toBe(true);
     expect(isExternal("lodash")).toBe(false);
+  });
+
+  test("validateManifest errors when externalDeps is set without externalDepsOrigin", () => {
+    const diagnostics = validateManifest({
+      namespace: "@acme",
+      assetsOrigin: "https://assets.example.com",
+      externalDeps: [{ name: "react", version: "19.2.4" }],
+    });
+
+    expect(diagnostics).toContainEqual(
+      expect.objectContaining({ level: "error", code: "external-deps-origin-missing" }),
+    );
+  });
+
+  test("validateManifest does not require externalDepsOrigin when externalDeps is empty", () => {
+    const diagnostics = validateManifest({
+      namespace: "@acme",
+      assetsOrigin: "https://assets.example.com",
+      externalDeps: [],
+    });
+
+    expect(diagnostics.some((d) => d.code === "external-deps-origin-missing")).toBe(false);
   });
 
   test("validates the base manifest without errors", () => {
@@ -555,7 +568,7 @@ describe("runtime composition core", () => {
   test("createImportMapBootstrapScript embeds the computed import map", () => {
     const script = createImportMapBootstrapScript(manifest);
     expect(script).toContain('"@acme/":"https://assets.example.com/"');
-    expect(script).toContain('"@esm.sh/":"https://esm.sh/"');
+    expect(script).not.toContain('"@esm.sh/":');
   });
 
   test("createImportMapBootstrapScript embeds the manifest's own external dependency configuration, not hardcoded esm.sh defaults", () => {
@@ -612,7 +625,9 @@ describe("runtime composition core", () => {
     expect(producedImports["@esm.sh/zustand"]).toBe(
       expectedWithDevDeps["@esm.sh/zustand"],
     );
-    expect(producedImports["@esm.sh/"]).toBe(expectedWithDevDeps["@esm.sh/"]);
+    expect(producedImports["@esm.sh/react"]).toBe(
+      expectedWithDevDeps["@esm.sh/react"],
+    );
   });
 
   test("re-exports createRuntimeHost and notifyInternalNavigation from the public barrel", async () => {
