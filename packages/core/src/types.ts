@@ -32,7 +32,6 @@ export type RouteOverrideConfig =
 
 export type EnvironmentConfig = {
   assetsOrigin?: string;
-  externalDepsOrigin?: string;
   sliceOrigins?: Record<string, string>;
 };
 

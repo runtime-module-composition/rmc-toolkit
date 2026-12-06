@@ -40,7 +40,7 @@ describe("vite adapter", () => {
 
     expect(html).toContain('<script type="importmap" data-runtime-module-composition>');
     expect(html).toContain('"@acme/":"https://assets.example.com/"');
-    expect(html).toContain('"@esm.sh/":"https://esm.sh/"');
+    expect(html).not.toContain('"@esm.sh/":');
     expect(html).toContain('"@acme/search/":"http://localhost:5174/"');
     expect(html).toContain("</head>");
   });
@@ -71,7 +71,10 @@ describe("vite adapter", () => {
 describe("externalizeRuntimeComposition dev-server resolution", () => {
   test("build mode returns the bare specifier unchanged (existing, verified-working behavior)", () => {
     const plugin = externalizeRuntimeComposition({
-      manifest,
+      manifest: {
+        ...manifest,
+        externalDeps: [{ name: "react", version: "19.2.4" }],
+      },
       environment: "development",
     });
 

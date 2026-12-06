@@ -48,6 +48,15 @@ export const validateManifest = (
     });
   }
 
+  if ((manifest.externalDeps?.length ?? 0) > 0 && !manifest.externalDepsOrigin) {
+    diagnostics.push({
+      level: "error",
+      code: "external-deps-origin-missing",
+      message:
+        "externalDeps is set but externalDepsOrigin is not, so its entries have no URL in the import map.",
+    });
+  }
+
   if (
     manifest.externalDepsPrefix &&
     !manifest.externalDepsPrefix.endsWith("/")
