@@ -1,5 +1,5 @@
 import { defineManifest, withLocalModules } from "@rmc-toolkit/core";
-import type { Plugin } from "vite";
+import { parseAst, type Plugin } from "vite";
 import { describe, expect, test } from "vitest";
 import {
   buildLocalImportMapScript,
@@ -639,6 +639,168 @@ describe("externalizeRuntimeComposition bundled-import checks (opt-in)", () => {
       id: "@esm.sh/react",
       external: true,
     });
+  });
+});
+
+const sharedManifest = defineManifest({
+  namespace: "@acme",
+  assetsOrigin: "https://assets.example.com",
+  externalDepsOrigin: "https://esm.sh",
+  externalDeps: [
+    { name: "react", version: "19.2.4", peerDeps: false },
+    { name: "react/jsx-runtime", version: "19.2.4", peerDeps: false },
+    { name: "react-dom", version: "19.2.4" },
+  ],
+});
+
+const HOST_IMPORTER = "/repo/host/src/main.tsx";
+const DEP_IMPORTER = "/repo/host/node_modules/ui-kit/index.js";
+
+describe("externalizeRuntimeComposition ownedPackages", () => {
+  test.each([HOST_IMPORTER, DEP_IMPORTER])(
+    'routes a bare owned import from %s to its pinned specifier under "share"',
+    (importer) => {
+      const plugin = externalizeRuntimeComposition({ manifest: sharedManifest, ownedPackages: "share" });
+      runConfigResolved(plugin);
+
+      expect(callResolveId(plugin, "react", importer)).toEqual({ id: "@esm.sh/react", external: true });
+      expect(callResolveId(plugin, "react/jsx-runtime", importer)).toEqual({
+        id: "@esm.sh/react/jsx-runtime",
+        external: true,
+      });
+    },
+  );
+
+  test('resolves a routed import to its import-map URL in the dev server under "share"', () => {
+    const plugin = externalizeRuntimeComposition({ manifest: sharedManifest, ownedPackages: "share" });
+    runConfigResolved(plugin, "serve");
+
+    expect(callResolveId(plugin, "react", DEP_IMPORTER)).toEqual({
+      id: "https://esm.sh/react@19.2.4",
+      external: true,
+    });
+    expect(callResolveId(plugin, "react-dom", DEP_IMPORTER)).toEqual({
+      id: "https://esm.sh/react-dom@19.2.4",
+      external: true,
+    });
+  });
+
+  test('fails on an owned subpath that is not pinned, from node_modules too, under "share"', () => {
+    const plugin = externalizeRuntimeComposition({ manifest: sharedManifest, ownedPackages: "share" });
+    runConfigResolved(plugin);
+
+    expect(() => callResolveId(plugin, "react-dom/client", DEP_IMPORTER)).toThrowError(
+      /ui-kit\/index\.js imports "react-dom\/client", which belongs to a package the manifest shares, but "@esm\.sh\/react-dom\/client" isn't pinned/,
+    );
+  });
+
+  test('leaves unowned packages and pinned specifiers to the existing handling under "share"', () => {
+    const plugin = externalizeRuntimeComposition({ manifest: sharedManifest, ownedPackages: "share" });
+    runConfigResolved(plugin);
+
+    expect(callResolveId(plugin, "lodash", DEP_IMPORTER)).toBeNull();
+    expect(callResolveId(plugin, "@esm.sh/react", HOST_IMPORTER)).toEqual({
+      id: "@esm.sh/react",
+      external: true,
+    });
+  });
+
+  test('keeps the bundled-import checks for unpinned prefixed imports under "share"', () => {
+    const plugin = externalizeRuntimeComposition({
+      manifest: sharedManifest,
+      ownedPackages: "share",
+      bundledImports: "error",
+    });
+    runConfigResolved(plugin);
+
+    expect(() => callResolveId(plugin, "@esm.sh/react-dom/client", HOST_IMPORTER)).toThrowError(
+      /"@esm\.sh\/react-dom\/client", which isn't pinned/,
+    );
+  });
+
+  test('leaves bare owned imports to the bundler by default ("bundle")', () => {
+    const plugin = externalizeRuntimeComposition({ manifest: sharedManifest });
+    runConfigResolved(plugin);
+
+    expect(callResolveId(plugin, "react", DEP_IMPORTER)).toBeNull();
+    expect(callResolveId(plugin, "react", HOST_IMPORTER)).toBeNull();
+  });
+
+  test("runtimeComposition() passes ownedPackages through", () => {
+    const [plugin] = runtimeComposition({
+      manifest: sharedManifest,
+      includeImportMap: false,
+      ownedPackages: "share",
+    });
+    if (!plugin) {
+      throw new TypeError("Expected the externalize plugin.");
+    }
+    runConfigResolved(plugin);
+
+    expect(callResolveId(plugin, "react", DEP_IMPORTER)).toEqual({ id: "@esm.sh/react", external: true });
+  });
+});
+
+type TransformHandler = (this: unknown, code: string, id: string) => unknown;
+
+const callTransform = (plugin: Plugin, code: string, id: string): unknown => {
+  const hook = plugin.transform as unknown as { order: string; handler: TransformHandler };
+  const context = {
+    parse: (input: string) => parseAst(input),
+    error: (message: string): never => {
+      throw new Error(message);
+    },
+  };
+  return hook.handler.call(context, code, id);
+};
+
+describe("externalizeRuntimeComposition Direct boundary guard", () => {
+  const bundlePlugin = externalizeRuntimeComposition({ manifest: sharedManifest });
+  const sharePlugin = externalizeRuntimeComposition({ manifest: sharedManifest, ownedPackages: "share" });
+
+  test("runs after TypeScript and JSX are compiled", () => {
+    expect((bundlePlugin.transform as unknown as { order: string }).order).toBe("post");
+  });
+
+  test.each([
+    ['import { createDynamicModuleBoundary } from "@rmc-toolkit/react";', "a named import"],
+    ['import { createDynamicModuleBoundary as make } from "@rmc-toolkit/react";', "a renamed import"],
+    ['export { createDynamicModuleBoundary } from "@rmc-toolkit/react";', "a re-export"],
+    [
+      'import * as rmc from "@rmc-toolkit/react"; export const b = rmc.createDynamicModuleBoundary;',
+      "a namespace import",
+    ],
+  ])('fails a host file using %s under "bundle" (%s)', (code) => {
+    expect(() => callTransform(bundlePlugin, code, HOST_IMPORTER)).toThrowError(
+      /main\.tsx uses createDynamicModuleBoundary, which renders slices inside this host's React tree.*ownedPackages: "share"/,
+    );
+  });
+
+  test.each([
+    "/@fs/repo/host/node_modules/@rmc-toolkit/react/dist/index.js?v=8135ac4b",
+    "/node_modules/@rmc-toolkit/react/dist/index.js?v=8135ac4b",
+    "/node_modules/.vite/deps/@rmc-toolkit_react.js?v=8135ac4b",
+  ])("fails on the dev server's rewritten adapter specifier %s", (source) => {
+    const code = `import { createDynamicModuleBoundary } from "${source}";`;
+    expect(() => callTransform(bundlePlugin, code, HOST_IMPORTER)).toThrowError(
+      /uses createDynamicModuleBoundary/,
+    );
+  });
+
+  test('passes the same file under "share"', () => {
+    const code = 'import { createDynamicModuleBoundary } from "@rmc-toolkit/react";';
+    expect(callTransform(sharePlugin, code, HOST_IMPORTER)).toBeNull();
+  });
+
+  test.each([
+    ['import { createInjectedModuleBoundary } from "@rmc-toolkit/react";', HOST_IMPORTER],
+    ['// createDynamicModuleBoundary from "@rmc-toolkit/react" is not used here\nexport {};', HOST_IMPORTER],
+    ['import { createDynamicModuleBoundary } from "./local-copy";\nimport "@rmc-toolkit/react";', HOST_IMPORTER],
+    ['import { createDynamicModuleBoundary } from "/node_modules/@rmc-toolkit/react-extras/index.js";', HOST_IMPORTER],
+    ['import { createDynamicModuleBoundary } from "@rmc-toolkit/react";', DEP_IMPORTER],
+    ['import { createDynamicModuleBoundary } from "@rmc-toolkit/react";', "\0virtual:host"],
+  ])("ignores %s in %s", (code, id) => {
+    expect(callTransform(bundlePlugin, code, id)).toBeNull();
   });
 });
 

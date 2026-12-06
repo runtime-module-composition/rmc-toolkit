@@ -40,7 +40,7 @@ function App() {
 }
 ```
 
-**Slices are plain default-exported components (not `mount()`/`unmount()`):** use `createDynamicModuleBoundary` instead:
+**Slices are plain default-exported components (not `mount()`/`unmount()`):** use `createDynamicModuleBoundary` instead. These slices render inside the host's React tree, so the host must pass them the *same* React they import from the import map. Set `ownedPackages: "share"` on the host's `runtimeComposition()` (from `@rmc-toolkit/vite`): the host's `import React from "react"` then resolves to the pinned `@esm.sh/react`, as do the bare `react` imports of its `node_modules` dependencies.
 
 ```tsx
 // src/rmc-adapter.ts

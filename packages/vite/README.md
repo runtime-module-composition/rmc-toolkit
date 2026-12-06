@@ -56,7 +56,7 @@ export default defineConfig(({ mode }) => {
 ## What's in here
 
 - `runtimeComposition` — the combined host-side plugin pair (import-map injection + externalization).
-- `includeRuntimeImportMap`, `externalizeRuntimeComposition` — the two plugins individually, if you need only one. Both validate the manifest in `configResolved`; with `bundledImports: "error"`, `externalizeRuntimeComposition` also reports bundled-import errors in build and dev (off by default, since hosts may bundle their own framework).
+- `includeRuntimeImportMap`, `externalizeRuntimeComposition` — the two plugins individually, if you need only one. Both validate the manifest in `configResolved`; with `bundledImports: "error"`, `externalizeRuntimeComposition` also reports bundled-import errors in build and dev (off by default, since hosts may bundle their own framework). A Module Boundary host passes `ownedPackages: "share"`, so that bare `react` imports from its own files and from `node_modules` resolve through the import map and the page loads one React; without it, importing `createDynamicModuleBoundary` fails the build.
 - `createRollupExternal` — a Rollup/Rolldown `external` function, for a slice's production build. It validates the manifest and fails the build on bundled or unpinned imports of packages the manifest owns.
 - `defineSliceBuild` — mode-aware Vite config for a slice (dev-server port, the library-build `process.env.NODE_ENV` fix, entry auto-detection).
 - `includeHostedImportMap`, `buildLocalImportMapScript` — for serving the import map as a standalone hosted script rather than inlined into HTML (e.g. a production static-asset host), with local-dev override support.

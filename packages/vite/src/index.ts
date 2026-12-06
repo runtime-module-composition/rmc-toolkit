@@ -6,7 +6,9 @@ import {
   deriveClassifierData,
   formatBundledImportFinding,
   formatManifestErrors,
+  formatUnpinnedOwnedImport,
   resolveImportMapSpecifier,
+  resolveOwnedImportWith,
   validateManifest,
   type ExternalMatcherOptions,
   type ImportMap,
@@ -24,11 +26,26 @@ export type RuntimeCompositionViteOptions = {
   /** Fail on bundled near-miss imports from the consumer's own files (see
    *  classifyBundledImport in @rmc-toolkit/core). Default "off" for these
    *  plugins: a host may legitimately bundle its own React or Vue (e.g. an
-   *  Independent Mount host), and a framework adapter it imports from
-   *  node_modules is never checked anyway. Slice builds get the check by
-   *  default through createRollupExternal / createExternalMatcher; set
-   *  "error" here to also get it in a slice's dev server. */
+   *  Independent Mount host). Slice builds get the check by default through
+   *  createRollupExternal / createExternalMatcher; set "error" here to also
+   *  get it in a slice's dev server. */
   bundledImports?: "error" | "off";
+  /** How bare imports of packages the manifest owns ("react",
+   *  "react-dom/client", the compiler-injected "react/jsx-runtime") resolve,
+   *  from the consumer's own files and node_modules alike.
+   *
+   *  "bundle" (default): resolved from node_modules and bundled. Right for an
+   *  Independent Mount host, whose slices mount their own roots.
+   *
+   *  "share": rewritten to the pinned import-map specifier ("@esm.sh/react")
+   *  and left external, so the host, its dependencies and every slice share
+   *  one instance. Required for a Module Boundary host, which renders slices
+   *  inside its own React tree. A bare import whose prefixed form isn't
+   *  pinned fails the build, naming the importer and the entry to add.
+   *
+   *  Under "bundle", a host file that imports createDynamicModuleBoundary
+   *  from @rmc-toolkit/react fails the build: that boundary needs "share". */
+  ownedPackages?: "bundle" | "share";
 };
 
 /** A Rollup/Rolldown `external` function for a slice's production build:
@@ -61,10 +78,54 @@ const validateManifestForVite = (
 const isDependencyImporter = (importer: string): boolean =>
   /[\\/]node_modules[\\/]/.test(importer);
 
+const DIRECT_BOUNDARY_FACTORY = "createDynamicModuleBoundary";
+
+/** The React adapter as an import source: the bare specifier in `vite build`,
+ *  or, in `vite dev`, the URL Vite's import analysis (which runs before a
+ *  "post" transform) has already rewritten it to: ".../@rmc-toolkit/react/
+ *  dist/index.js?v=…", or ".vite/deps/@rmc-toolkit_react.js" if pre-bundled. */
+const isReactAdapterSource = (value: unknown): boolean =>
+  typeof value === "string" &&
+  /(?:^|\/)@rmc-toolkit[/_]react(?:\/|\.js|$)/.test(value.split("?")[0] ?? "");
+
+type EstreeNode = { type: string; [key: string]: unknown };
+type ModuleName = { name?: string; value?: unknown };
+
+const nameOf = (node: unknown): unknown => {
+  const named = node as ModuleName | null | undefined;
+  return named?.name ?? named?.value;
+};
+
+/** Whether a parsed module takes createDynamicModuleBoundary from the React
+ *  adapter: a named import or re-export of it, or a namespace import of the
+ *  adapter in a file that mentions it. */
+const usesDirectBoundary = (program: { body: unknown[] }, code: string): boolean =>
+  program.body.some((statement) => {
+    const node = statement as EstreeNode;
+    if (
+      (node.type !== "ImportDeclaration" && node.type !== "ExportNamedDeclaration") ||
+      !isReactAdapterSource((node.source as ModuleName | null)?.value)
+    ) {
+      return false;
+    }
+    return ((node.specifiers as EstreeNode[] | undefined) ?? []).some((specifier) =>
+      specifier.type === "ImportNamespaceSpecifier"
+        ? code.includes(`.${DIRECT_BOUNDARY_FACTORY}`)
+        : nameOf(specifier.type === "ExportSpecifier" ? specifier.local : specifier.imported) ===
+          DIRECT_BOUNDARY_FACTORY,
+    );
+  });
+
+const directBoundaryNeedsShare = (importer: string): string =>
+  `[rmc] ${importer} uses ${DIRECT_BOUNDARY_FACTORY}, which renders slices inside this host's React tree, ` +
+  `so the host and its slices must share one React. Set ownedPackages: "share" on runtimeComposition() / ` +
+  `externalizeRuntimeComposition(), or render slices with createInjectedModuleBoundary instead.`;
+
 export const externalizeRuntimeComposition = ({
   manifest,
   environment,
   bundledImports = "off",
+  ownedPackages = "bundle",
 }: RuntimeCompositionViteOptions): Plugin => {
   // Validation and classification happen in configResolved/resolveId below,
   // with Vite's logger and error reporting, so the matcher does neither.
@@ -102,6 +163,24 @@ export const externalizeRuntimeComposition = ({
       }
     },
     resolveId(source, importer) {
+      if (!isExternal(source) && ownedPackages === "share") {
+        // Before the node_modules exemption below: under "share" a
+        // dependency's bare "react" is the second copy this option exists to
+        // remove, so it is routed (or rejected) exactly like the host's own.
+        const owned = resolveOwnedImportWith(classifierData, source);
+        if (owned?.kind === "unpinned") {
+          this.error(formatUnpinnedOwnedImport(owned, importer ?? "an entry module"));
+        }
+        if (owned?.kind === "shared") {
+          return {
+            id:
+              (devImportMap && resolveImportMapSpecifier(devImportMap, owned.specifier)) ??
+              owned.specifier,
+            external: true,
+          };
+        }
+      }
+
       if (!isExternal(source)) {
         // resolveId runs for every import in both `vite build` and the dev
         // server (which never consults Rollup's `external`), including
@@ -130,6 +209,27 @@ export const externalizeRuntimeComposition = ({
         id: resolved ?? source,
         external: true,
       };
+    },
+    transform: {
+      // "post": after TypeScript/JSX are compiled away, so this.parse sees
+      // plain JavaScript in both Rollup (Vite 7) and Rolldown (Vite 8). In
+      // dev this also runs after import analysis, hence isReactAdapterSource.
+      order: "post",
+      handler(code, id) {
+        if (
+          ownedPackages === "share" ||
+          id.startsWith("\0") ||
+          isDependencyImporter(id) ||
+          !code.includes(DIRECT_BOUNDARY_FACTORY) ||
+          !code.includes("@rmc-toolkit")
+        ) {
+          return null;
+        }
+        if (usesDirectBoundary(this.parse(code) as { body: unknown[] }, code)) {
+          this.error(directBoundaryNeedsShare(id));
+        }
+        return null;
+      },
     },
   };
 };
