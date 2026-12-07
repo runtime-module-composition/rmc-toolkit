@@ -122,6 +122,35 @@ The override URL for a file inside the dev server's Vite root must be the root-r
 
 For a single slice, `includeHostedImportMap` also accepts `localSlice: { name, port }` or `localSlice: { name, origin }` as a shortcut.
 
+### Namespace libraries and resource hints
+
+Declare shared libraries that live under the namespace with `libraries` instead of hand-writing their URLs into `exactImports`. Each one becomes an exact import-map entry built from the namespace, the environment's asset origin and `entryFile`:
+
+```ts
+defineManifest({
+  namespace: "@acme",
+  assetsOrigin: "https://assets.example.com",
+  libraries: {
+    ui: {},                          // "@acme/ui" → "https://assets.example.com/ui/index.mjs"
+    charts: { entry: "charts.mjs" }, // "@acme/charts" → ".../charts/charts.mjs"
+  },
+});
+```
+
+A `sliceOrigins` entry for the same folder name replaces the folder, as it does for the `@acme/ui/` prefix. An `exactImports` key for the same specifier (for example one added by `withLocalModules`) wins over the library.
+
+`includeRuntimeImportMap` (and `runtimeComposition`) writes resource hints right after the import map:
+
+- `<link rel="preconnect" crossorigin>` for every origin in the import map. Always on.
+- `<link rel="modulepreload" crossorigin>` for each entry flagged `preload: true`: on `externalDeps` entries, object-form `exactImports`, and `libraries`. Flag what every page loads, such as the React singleton and a shared UI library. Slices load per route, so leave them to `import()`.
+
+```ts
+externalDeps: [{ name: "react", version: "19.2.7", peerDeps: false, preload: true }],
+libraries: { ui: { preload: true } },
+```
+
+Every hinted URL is read from the generated import map, so it matches what the browser fetches, `?deps=` included. Pass `resourceHints: false` to write no hints. `createResourceHints(manifest, { environment })` from `@rmc-toolkit/core` returns the same hints as data, for HTML you generate yourself. `includeHostedImportMap` writes no hints.
+
 ## Upgrading to 0.8
 
 0.8 makes a Module Boundary host and its slices share one React.
@@ -166,7 +195,7 @@ Early scaffold. The current goal is to prove the package boundaries and keep the
 
 ## Security Model
 
-The manifest is executable configuration. Every URL it references — `assetsOrigin`, `externalDepsOrigin`, per-environment `sliceOrigins`, `exactImports`, slice entries — becomes an import map entry or a dynamic `import()` target in the browser. Whoever controls the manifest controls what code runs on the page.
+The manifest is executable configuration. Every URL it references — `assetsOrigin`, `externalDepsOrigin`, per-environment `sliceOrigins`, `exactImports`, `libraries`, slice entries — becomes an import map entry or a dynamic `import()` target in the browser. Whoever controls the manifest controls what code runs on the page.
 
 What that means in practice:
 

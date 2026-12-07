@@ -818,3 +818,59 @@ describe("createRollupExternal", () => {
     expect(external("react", SLICE_IMPORTER, false)).toBe(false);
   });
 });
+
+describe("includeRuntimeImportMap resource hints", () => {
+  const hintedManifest = defineManifest({
+    namespace: "@acme",
+    assetsOrigin: "https://assets.example.com",
+    externalDepsOrigin: "https://esm.sh",
+    externalDeps: [{ name: "react", version: "19.2.4", preload: true }],
+    libraries: { ui: { preload: true } },
+  });
+
+  const transform = (plugin: Plugin, html: string): string => {
+    if (typeof plugin.transformIndexHtml !== "function") {
+      throw new TypeError("Expected transformIndexHtml to be a function.");
+    }
+    return (plugin.transformIndexHtml as (html: string) => string)(html);
+  };
+
+  const page = "<html><head><title>x</title></head><body></body></html>";
+
+  test("writes preconnect then modulepreload links right after the import map", () => {
+    const html = transform(includeRuntimeImportMap({ manifest: hintedManifest, environment: "production" }), page);
+    const links = [
+      '<link rel="preconnect" href="https://assets.example.com" crossorigin="anonymous" data-runtime-module-composition-hint>',
+      '<link rel="preconnect" href="https://esm.sh" crossorigin="anonymous" data-runtime-module-composition-hint>',
+      '<link rel="modulepreload" href="https://esm.sh/react@19.2.4" crossorigin="anonymous" data-runtime-module-composition-hint>',
+      '<link rel="modulepreload" href="https://assets.example.com/ui/index.mjs" crossorigin="anonymous" data-runtime-module-composition-hint>',
+    ];
+    const mapEnd = html.indexOf("</script>") + "</script>".length;
+    let cursor = mapEnd;
+    for (const link of links) {
+      const at = html.indexOf(link);
+      expect(at).toBeGreaterThan(cursor - 1);
+      cursor = at + link.length;
+    }
+    expect(cursor).toBeLessThanOrEqual(html.indexOf("<title>"));
+  });
+
+  test("resourceHints: false writes no links", () => {
+    const html = transform(includeRuntimeImportMap({ manifest: hintedManifest, resourceHints: false }), page);
+    expect(html).toContain('type="importmap"');
+    expect(html).not.toContain("<link");
+  });
+
+  test("runtimeComposition passes resourceHints through", () => {
+    const plugin = runtimeComposition({ manifest: hintedManifest, externalize: false, resourceHints: false })[0];
+    expect(transform(plugin as Plugin, page)).not.toContain("<link");
+  });
+
+  test("a second transform replaces the hints instead of duplicating them", () => {
+    const plugin = includeRuntimeImportMap({ manifest: hintedManifest });
+    const twice = transform(plugin, transform(plugin, page));
+    expect(twice.match(/rel="modulepreload"/g)).toHaveLength(2);
+    expect(twice.match(/rel="preconnect"/g)).toHaveLength(2);
+    expect(twice.match(/type="importmap"/g)).toHaveLength(1);
+  });
+});
