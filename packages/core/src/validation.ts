@@ -98,6 +98,24 @@ export const validateManifest = (
     }
   }
 
+  for (const [name, library] of Object.entries(manifest.libraries ?? {})) {
+    if (name === "" || name.includes("/")) {
+      diagnostics.push({
+        level: "error",
+        code: "library-name-format",
+        message: `Library name "${name}" must be a single path segment: the folder under ${manifest.namespace}/.`,
+      });
+    }
+
+    if (library.entry && !/\.m?js$/.test(library.entry)) {
+      diagnostics.push({
+        level: "warning",
+        code: "library-entry-extension",
+        message: `Library "${name}" entry should point to an ESM .mjs or .js asset, got "${library.entry}".`,
+      });
+    }
+  }
+
   for (const [route, override] of Object.entries(manifest.routeOverrides ?? {})) {
     const specifier = typeof override === "string" ? override : override.specifier;
 

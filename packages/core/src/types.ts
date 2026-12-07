@@ -13,6 +13,9 @@ export type SharedDependencyConfig =
       url: string;
       environments?: EnvironmentUrlMap;
       external?: boolean;
+      /** Emit a `<link rel="modulepreload">` for this specifier in the host's
+       *  HTML (see createResourceHints). Only the object form can carry it. */
+      preload?: boolean;
     };
 
 export type SliceConfig = {
@@ -51,6 +54,18 @@ export type ExternalDepEntry = {
    *  generation time — never hand-typed here. `false` opts this entry out
    *  of `defaultPeerDeps`. */
   peerDeps?: string[] | false;
+  /** Emit a `<link rel="modulepreload">` for this entry in the host's HTML
+   *  (see createResourceHints). */
+  preload?: boolean;
+};
+
+export type LibraryConfig = {
+  /** File under the library's folder. Defaults to the manifest's
+   *  `entryFile` ("index.mjs"). */
+  entry?: string;
+  /** Emit a `<link rel="modulepreload">` for this library in the host's
+   *  HTML (see createResourceHints). */
+  preload?: boolean;
 };
 
 export type RuntimeCompositionManifest = {
@@ -69,6 +84,11 @@ export type RuntimeCompositionManifest = {
   sliceOverrides?: Record<string, SliceConfig>;
   routeOverrides?: Record<string, RouteOverrideConfig>;
   externalDeps?: ExternalDepEntry[];
+  /** Namespace libraries keyed by folder name. `ui` maps the bare specifier
+   *  "<namespace>/ui" to "<origin>/ui/<entry>", where origin is the
+   *  environment's sliceOrigins["ui"], else its assetsOrigin, else
+   *  assetsOrigin. An exactImports key for the same specifier wins. */
+  libraries?: Record<string, LibraryConfig>;
   /** Peer package NAMES applied automatically to every externalDeps entry
    *  that doesn't set its own `peerDeps`. */
   defaultPeerDeps?: string[];

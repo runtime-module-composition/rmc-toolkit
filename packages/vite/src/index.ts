@@ -3,6 +3,7 @@ import {
   createExternalMatcher,
   createImportMap,
   createImportMapBootstrapScript,
+  createResourceHints,
   deriveClassifierData,
   formatBundledImportFinding,
   formatManifestErrors,
@@ -23,6 +24,11 @@ export type RuntimeCompositionViteOptions = {
   environment?: RuntimeEnvironment;
   includeImportMap?: boolean;
   externalize?: boolean;
+  /** Write `<link rel="preconnect">` for every origin in the import map and
+   *  `<link rel="modulepreload">` for every entry flagged `preload: true`,
+   *  right after the import map script (see createResourceHints in
+   *  @rmc-toolkit/core). Default true. */
+  resourceHints?: boolean;
   /** Fail on bundled near-miss imports from the consumer's own files (see
    *  classifyBundledImport in @rmc-toolkit/core). Default "off" for these
    *  plugins: a host may legitimately bundle its own React or Vue (e.g. an
@@ -234,9 +240,24 @@ export const externalizeRuntimeComposition = ({
   };
 };
 
+const HINT_ATTRIBUTE = "data-runtime-module-composition-hint";
+
+const formatHintLinks = (
+  manifest: RuntimeCompositionManifest,
+  environment: RuntimeEnvironment,
+): string[] =>
+  createResourceHints(manifest, { environment }).map(
+    (hint) =>
+      `<link rel="${hint.rel}" href="${escapeAttribute(hint.href)}" crossorigin="${hint.crossorigin}" ${HINT_ATTRIBUTE}>`,
+  );
+
+const escapeAttribute = (value: string): string =>
+  value.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+
 export const includeRuntimeImportMap = ({
   manifest,
   environment = "development",
+  resourceHints = true,
 }: RuntimeCompositionViteOptions): Plugin => ({
   name: "runtime-module-composition-include-import-map",
   configResolved(config) {
@@ -245,16 +266,20 @@ export const includeRuntimeImportMap = ({
   transformIndexHtml(html) {
     const importMap = createImportMap(manifest, { environment });
     const script = `<script type="importmap" data-runtime-module-composition>${JSON.stringify(importMap)}</script>`;
+    // Hints follow the map: a modulepreload fetch ends the document's ability
+    // to accept an import map, exactly like a module script.
+    const block = [script, ...(resourceHints ? formatHintLinks(manifest, environment) : [])].join("\n    ");
     const existingImportMap =
       /<script[^>]*type=["']importmap["'][^>]*data-runtime-module-composition[^>]*>.*?<\/script>/s;
+    const previousHints = new RegExp(`\\s*<link[^>]*${HINT_ATTRIBUTE}[^>]*>`, "g");
 
     if (existingImportMap.test(html)) {
-      return html.replace(existingImportMap, script);
+      return html.replace(previousHints, "").replace(existingImportMap, () => block);
     }
 
     return html.includes("<head>")
-      ? html.replace("<head>", `<head>\n    ${script}`)
-      : `${script}\n${html}`;
+      ? html.replace("<head>", `<head>\n    ${block}`)
+      : `${block}\n${html}`;
   },
 });
 

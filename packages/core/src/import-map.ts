@@ -1,6 +1,7 @@
 import type {
   ExternalDepEntry,
   ImportMap,
+  LibraryConfig,
   RuntimeCompositionManifest,
   RuntimeEnvironment,
   SharedDependencyConfig,
@@ -52,6 +53,23 @@ const resolveAssetsOrigin = (
   manifest: RuntimeCompositionManifest,
   environment: RuntimeEnvironment,
 ): string => manifest.environments?.[environment]?.assetsOrigin ?? manifest.assetsOrigin;
+
+/** A sliceOrigins entry for the library's folder replaces the folder itself
+ *  (as it does for the "<namespace>/<name>/" prefix), so the entry file sits
+ *  directly under it. */
+const resolveLibraryUrl = (
+  manifest: RuntimeCompositionManifest,
+  name: string,
+  library: LibraryConfig,
+  environment: RuntimeEnvironment,
+): string => {
+  const entry = library.entry ?? manifest.entryFile ?? "index.mjs";
+  const folderOrigin = manifest.environments?.[environment]?.sliceOrigins?.[name];
+
+  return folderOrigin
+    ? joinUrl(folderOrigin, entry)
+    : joinUrl(resolveAssetsOrigin(manifest, environment), `${name}/${entry}`);
+};
 
 type VersionIndexEntry = { version: string; entryName: string };
 
@@ -143,6 +161,12 @@ export const createImportMap = (
 
       imports[specifier] = depsQuery ? `${baseUrl}?deps=${depsQuery}` : baseUrl;
     }
+  }
+
+  // Before exactImports, so an exact key for the same specifier (e.g. a
+  // withLocalModules override) replaces the library's entry.
+  for (const [name, library] of Object.entries(manifest.libraries ?? {})) {
+    imports[`${namespacePrefix}${name}`] = resolveLibraryUrl(manifest, name, library, environment);
   }
 
   for (const [specifier, config] of Object.entries(manifest.exactImports ?? {})) {

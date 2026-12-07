@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { createImportMap, resolveImportMapSpecifier, withLocalModules } from "./import-map.js";
 import { defineManifest } from "./manifest.js";
+import { validateManifest } from "./validation.js";
 
 const manifest = defineManifest({
   namespace: "@acme",
@@ -66,5 +67,74 @@ describe("withLocalModules", () => {
   test("throws on a non-absolute URL, naming the specifier", () => {
     expect(() => withLocalModules(manifest, { "@acme/search/index.mjs": "/repos/search/src/index.tsx" }))
       .toThrow(/@acme\/search\/index\.mjs/);
+  });
+});
+
+describe("createImportMap libraries", () => {
+  const withLibraries = defineManifest({
+    namespace: "@acme",
+    assetsOrigin: "https://assets.example.com",
+    entryFile: "main.mjs",
+    environments: {
+      preview: { assetsOrigin: "https://preview.example.com" },
+      development: { sliceOrigins: { ui: "http://localhost:5175" } },
+    },
+    libraries: {
+      ui: {},
+      charts: { entry: "charts.js" },
+    },
+  });
+
+  test("maps the bare library specifier to <assetsOrigin>/<name>/<entryFile>", () => {
+    const map = createImportMap(withLibraries);
+    expect(map.imports["@acme/ui"]).toBe("https://assets.example.com/ui/main.mjs");
+  });
+
+  test("uses a library's own entry over entryFile", () => {
+    const map = createImportMap(withLibraries);
+    expect(map.imports["@acme/charts"]).toBe("https://assets.example.com/charts/charts.js");
+  });
+
+  test("defaults to index.mjs when no entryFile is set", () => {
+    const map = createImportMap(
+      defineManifest({ namespace: "@acme", assetsOrigin: "https://a.example.com", libraries: { ui: {} } }),
+    );
+    expect(map.imports["@acme/ui"]).toBe("https://a.example.com/ui/index.mjs");
+  });
+
+  test("follows the environment's assetsOrigin", () => {
+    const map = createImportMap(withLibraries, { environment: "preview" });
+    expect(map.imports["@acme/ui"]).toBe("https://preview.example.com/ui/main.mjs");
+  });
+
+  test("follows sliceOrigins for the same folder over assetsOrigin", () => {
+    const map = createImportMap(withLibraries, { environment: "development" });
+    expect(map.imports["@acme/ui"]).toBe("http://localhost:5175/main.mjs");
+    expect(map.imports["@acme/ui/"]).toBe("http://localhost:5175/");
+  });
+
+  test("an exactImports key for the same specifier wins", () => {
+    const derived = withLocalModules(withLibraries, { "@acme/ui": "https://local.example.test/ui.ts" });
+    expect(createImportMap(derived).imports["@acme/ui"]).toBe("https://local.example.test/ui.ts");
+  });
+});
+
+describe("validateManifest libraries", () => {
+  const codes = (libraries: Record<string, { entry?: string }>) =>
+    validateManifest(
+      defineManifest({ namespace: "@acme", assetsOrigin: "https://a.example.com", libraries }),
+    ).map((diagnostic) => `${diagnostic.level}:${diagnostic.code}`);
+
+  test("accepts a single-segment name and an .mjs/.js entry", () => {
+    expect(codes({ ui: {}, charts: { entry: "charts.js" }, kit: { entry: "dist/kit.mjs" } })).toEqual([]);
+  });
+
+  test("errors on an empty or multi-segment library name", () => {
+    expect(codes({ "": {} })).toEqual(["error:library-name-format"]);
+    expect(codes({ "ui/core": {} })).toEqual(["error:library-name-format"]);
+  });
+
+  test("warns on an entry that isn't .mjs or .js", () => {
+    expect(codes({ ui: { entry: "index.ts" } })).toEqual(["warning:library-entry-extension"]);
   });
 });
