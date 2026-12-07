@@ -151,6 +151,16 @@ libraries: { ui: { preload: true } },
 
 Every hinted URL is read from the generated import map, so it matches what the browser fetches, `?deps=` included. Pass `resourceHints: false` to write no hints. `createResourceHints(manifest, { environment })` from `@rmc-toolkit/core` returns the same hints as data, for HTML you generate yourself. `includeHostedImportMap` writes no hints.
 
+## Upgrading to 0.9
+
+0.9 adds manifest `libraries` and resource hints (see [Namespace libraries and resource hints](#namespace-libraries-and-resource-hints)). Nothing you have stops working.
+
+What you will notice: `includeRuntimeImportMap()` and `runtimeComposition()` now write `<link rel="preconnect" crossorigin>` tags for every origin in the import map, right after the import map script. Pass `resourceHints: false` to keep the previous HTML. `modulepreload` tags appear only for entries you flag with `preload: true`.
+
+Optional: replace hand-written library `exactImports` entries such as `"@acme/ui": "https://assets.example.com/ui/index.mjs"` with `libraries: { ui: {} }`, which builds the URL from the environment's asset origin.
+
+`@rmc-toolkit/core` adds `createResourceHints`, and the `ResourceHint` and `LibraryConfig` types.
+
 ## Upgrading to 0.8
 
 0.8 makes a Module Boundary host and its slices share one React.
